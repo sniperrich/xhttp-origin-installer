@@ -1,10 +1,21 @@
 # Caddy + Xray XHTTP：换落地机部署手册
 
-这个脚本把 **Caddy + Xray XHTTP 源站**装到一台新的 Debian 12/13（amd64 / arm64）服务器上：
+这个脚本把 **Caddy + Xray XHTTP 源站**装到一台新的 systemd Linux 服务器上：
 
 `客户端 → CDN HTTPS → Caddy HTTPS → 127.0.0.1:18080 的 Xray → 目标站`
 
 公网入口是 `edge.example.com`，源站默认是 `origin.edge.example.com`。Xray 使用 VLESS、`xhttp`、`packet-up`；Caddy 自动管理源站证书，只转发脚本生成的 XHTTP 路径，并关闭响应缓冲。脚本不内置服务器 IP、密码或节点凭据，也不会修改 DNS、CDN、SSH 或防火墙。
+
+## 支持系统
+
+| 系统 | 支持版本 |
+|---|---|
+| Debian | 12、13 |
+| Ubuntu LTS | 22.04、24.04、26.04 |
+| Fedora | 43、44、45 |
+| Rocky Linux / AlmaLinux / RHEL / CentOS Stream | 9、10 |
+
+支持 `x86_64` 和 `arm64`。需要已经用 **systemd 247+** 启动的系统，以及可用的系统软件源和 GitHub 下载连接。Alpine / OpenRC、未运行 systemd 的容器不在范围内。系统包管理器只用于准备依赖；Caddy 和 Xray 使用校验过 SHA-256 的官方发布包，不需要额外的软件源。
 
 ## 1. 先在 DNS 托管端准备源站记录
 
@@ -18,39 +29,55 @@
 
 服务器需要公网 **TCP 80 / 443** 可达（用于签发证书和 HTTPS 回源），本机 **TCP 18080** 空闲。18080 只监听回环，不开到公网。默认源站 A 记录会公开落地机 IP，这个方案不是源站隐藏方案。
 
-## 2. 把脚本传到新服务器，再执行
+## 2. 运行交互安装器
 
-把 `install-xhttp-origin.sh` 上传到新机器的 `/root/install-xhttp-origin.sh`，然后运行：
-
-```bash
-sudo bash /root/install-xhttp-origin.sh edge.example.com
-```
-
-如果你选了不同的源站名：
+在**新落地机**上下载并运行：
 
 ```bash
-sudo bash /root/install-xhttp-origin.sh edge.example.com \
-  --origin-domain edge-origin.example.com
+curl -fL -o install-xhttp-origin.sh https://raw.githubusercontent.com/sniperrich/xhttp-origin-installer/main/install-xhttp-origin.sh
+sudo bash ./install-xhttp-origin.sh
 ```
 
-- `--plan` 只打印计划，不安装也不写文件。可用 `--version v26.12.31` 指定发行版；省略则初次安装时读取 GitHub 最新官方发布，并按发布元数据校验 SHA-256。相同域名重跑保留原凭据和版本，不会暗中升级。
-- 脚本针对新机：80、443、18080 有其他服务在用，或存在自定义 Caddyfile，则停止，不覆盖已有站点。成功部署后，可重跑同一命令复查。
-- 脚本会验证两个 systemd 服务，并经本机 127.0.0.1 用**源站 SNI 和正常证书校验**访问 `/healthz`。若返回状态码 2，表示服务已装好，但 HTTPS 尚未验证；检查 DNS 和防火墙后重跑。
-- 客户端文件在服务器上的 `/var/lib/xhttp-origin/vless-uri.txt` 和 `/var/lib/xhttp-origin/xray-client.json`，权限为 root-only。用 SSH/SFTP 的私有渠道取回，不要贴到公网或提交到 Git。脚本不会把 UUID 输出到终端。
+菜单里选 **安装 / 检查原有部署**，依次输入：
 
-安装完可从你自己的电脑确认公网能访问新源站（不用 `-k`）：
+1. **入口域名**：例如 `edge.example.com`。
+2. **源站域名**：回车默认 `origin.edge.example.com`，也可以手填。
+3. **旧客户端 JSON 路径**：只在迁移时填；全新安装直接回车。
+4. **Xray 版本**：回车使用脚本固定版本，也可以填发布标签或 `latest`。
+
+核对计划后输入 `y` 才安装。菜单还可只预览、检查服务及证书、或在确认后显示导入链接。导入链接含节点凭据，请勿截图或公开分享。
+
+### 命令行模式
+
+已有自动化仍可直接传参数，传入域名时不弹菜单：
+
+```bash
+sudo bash ./install-xhttp-origin.sh edge.example.com --origin-domain edge-origin.example.com
+bash ./install-xhttp-origin.sh edge.example.com --plan
+sudo bash ./install-xhttp-origin.sh --status
+sudo bash ./install-xhttp-origin.sh --show-link
+```
+
+- `--version v26.12.31` 可指定 Xray 发布版本；`--version latest` 显式请求最新。默认固定 Caddy 和 Xray 版本，直接从官方发布下载并校验 SHA-256，不依赖 GitHub API。相同参数重跑只复查现有安装，保留原凭据，不更新二进制。升级请先做好备份，再单独安排。
+- 脚本使用自己的 Caddy 实例和配置文件，不改系统原来的 Caddyfile，也不停止其他服务。如果 80、443、18080 已占用，就停止安装。它不会改 DNS、防火墙或 SELinux。
+- 两个服务启动后，脚本用源站 SNI 和正常证书校验访问本机 `/healthz`。退出码 **2** 表示服务已经安装，但 HTTPS 暂未验证。检查公网 DNS、TCP 80/443 以及 Caddy 日志后，可重跑或执行 `--status`。
+- 客户端文件为 `/var/lib/xhttp-origin/vless-uri.txt` 和 `/var/lib/xhttp-origin/xray-client.json`（仅 root 可读）；可用 SSH/SFTP 私下取回。
+
+从另一台机器确认公网能访问源站：
 
 ```bash
 curl -fsS https://origin.edge.example.com/healthz
 # 预期：xhttp-origin-ok
 ```
 
-源站配置：`/etc/caddy/Caddyfile`、`/etc/xhttp-origin/server.json`；服务名为 `caddy` 和 `xhttp-origin`。排障：
+新安装使用 `/etc/xhttp-origin/Caddyfile` 和 `/etc/xhttp-origin/server.json`：
 
 ```bash
-sudo systemctl status caddy xhttp-origin --no-pager
-sudo journalctl -u caddy -u xhttp-origin -n 100 --no-pager
+sudo systemctl status xhttp-origin xhttp-origin-caddy --no-pager
+sudo journalctl -u xhttp-origin -u xhttp-origin-caddy -n 100 --no-pager
 ```
+
+旧版用系统自带的 `caddy.service`。新版安装器能识别该部署并检查状态，不会搬动它的配置、证书或凭据。
 
 ## 3. 在任意兼容的 CDN 上接入
 
@@ -90,7 +117,7 @@ curl --resolve 'edge.example.com:443:EDGE_IP' -fsS https://edge.example.com/heal
 3. 首次安装时执行：
 
 ```bash
-sudo bash /root/install-xhttp-origin.sh edge.example.com \
+sudo bash ./install-xhttp-origin.sh edge.example.com \
   --origin-domain origin-v2.edge.example.com \
   --reuse-client /root/old-xray-client.json
 ```
