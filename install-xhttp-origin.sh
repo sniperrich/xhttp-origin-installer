@@ -23,7 +23,7 @@ usage() {
   -h, --help           显示此说明
 
 支持 Debian 12/13（amd64 / arm64，systemd）。请先给源站域名加 DNS-only A 记录，
-并确保公网 TCP 80 / 443 可达。脚本不修改 Cloudflare、AxisNow、防火墙或 SSH。
+并确保公网 TCP 80 / 443 可达。脚本不修改 DNS、CDN、防火墙或 SSH。
 EOF
 }
 
